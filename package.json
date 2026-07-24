@@ -1,0 +1,25 @@
+{
+  "name": "egain-product-guide",
+  "version": "1.0.0",
+  "description": "An AI-assisted product guide with deterministic catalog matching.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "chatbot",
+    "customer-service",
+    "fsm",
+    "openai",
+    "recommendation"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "openai": "^6.49.0"
+  }
+}

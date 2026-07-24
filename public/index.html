@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="An AI-assisted product guide with deterministic catalog matching."
+    />
+    <title>eGain Product Guide</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-header">
+        <h1 id="page-title">Product Recommender</h1>
+        <p id="guide-description">
+          Describe what you need and find matches from a 25-product catalog.
+        </p>
+      </header>
+
+      <section class="chat" aria-labelledby="page-title">
+        <header class="chat-header">
+          <div class="assistant">
+            <span class="assistant-icon" aria-hidden="true">P</span>
+            <div>
+              <h2>Product Guide</h2>
+              <p><span class="online-dot"></span>Ready to help</p>
+            </div>
+          </div>
+          <div class="header-actions">
+            <span id="mode" class="mode">Connecting</span>
+            <button id="restart" class="icon-button" type="button">
+              Start over
+            </button>
+          </div>
+        </header>
+
+        <div
+          id="preference-summary"
+          class="preference-summary"
+          aria-label="Saved preferences"
+        ></div>
+
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+
+        <div
+          id="quick-replies"
+          class="quick-replies"
+          aria-label="Suggested replies"
+        ></div>
+
+        <form id="composer" class="composer" autocomplete="off">
+          <label class="sr-only" for="input">Message</label>
+          <input
+            id="input"
+            type="text"
+            maxlength="1000"
+            placeholder="Describe what you need"
+          />
+          <button type="submit">Send</button>
+        </form>
+
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
