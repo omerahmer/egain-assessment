@@ -3,6 +3,7 @@ import OpenAI from 'openai';
 import { allowedIntents } from './fsm.js';
 import {
   DEVICE_TYPES,
+  nextMissingPreference,
   OPERATING_SYSTEMS,
   PRIORITIES,
   USE_CASES,
@@ -16,6 +17,8 @@ const CHANGE_FIELDS = [
   'useCase',
   'maximumBudget',
   'os',
+  'minimumScreenSize',
+  'minimumBatteryLife',
   'priority',
   'all',
 ];
@@ -26,15 +29,28 @@ export function usingOpenAI() {
 
 export async function parseInput(state, userText, context = {}) {
   const allowed = allowedIntents(state);
+  const expectedField = nextMissingPreference(context.preferences ?? {});
+  const guidedInput = parseGuidedInput(userText, expectedField);
+
+  if (guidedInput.intent !== 'unknown') {
+    return {
+      ...guidedInput,
+      source: hasKey ? 'openai' : 'guided',
+    };
+  }
+
   if (hasKey) {
     try {
-      return await parseWithOpenAI(state, userText, allowed, context);
-    } catch (error) {
-      console.error(`OpenAI parsing failed: ${error.message}`);
+      return await parseWithOpenAI(state, userText, allowed, {
+        ...context,
+        expectedField,
+      });
+    } catch {
+      // If OpenAI fails, use guided mode so the chatbot still works.
     }
   }
   return {
-    ...parseGuidedInput(state, userText, context),
+    ...guidedInput,
     source: 'guided',
   };
 }
@@ -58,6 +74,8 @@ async function parseWithOpenAI(state, userText, allowed, context) {
               enum: OPERATING_SYSTEMS.filter((os) => os !== 'no_preference'),
             },
           },
+          minimumScreenSize: { type: ['number', 'null'] },
+          minimumBatteryLife: { type: ['number', 'null'] },
           priority: nullableEnum(PRIORITIES),
         },
         required: [
@@ -66,6 +84,8 @@ async function parseWithOpenAI(state, userText, allowed, context) {
           'maximumBudget',
           'os',
           'excludedOS',
+          'minimumScreenSize',
+          'minimumBatteryLife',
           'priority',
         ],
         additionalProperties: false,
@@ -84,7 +104,6 @@ async function parseWithOpenAI(state, userText, allowed, context) {
     model,
     store: false,
     reasoning: { effort: 'none' },
-    safety_identifier: context.safetyIdentifier,
     instructions: [
       'Extract one customer message for a product recommendation flow.',
       'Return only information explicitly stated or clearly implied.',
@@ -93,12 +112,18 @@ async function parseWithOpenAI(state, userText, allowed, context) {
       'Map Mac to macos and iPhone or iOS to ios.',
       'Use no_preference only when the customer says they have no OS preference.',
       'For any OS except X, set os to no_preference and add X to excludedOS.',
+      'Extract screen size as minimumScreenSize in inches.',
+      'Extract battery life as minimumBatteryLife in hours.',
+      'If the message is a number, apply it to the next missing numeric preference.',
+      'For no screen-size or battery-life preference, set that minimum to 0.',
+      'If no preference does not name a field, apply it to the next missing preference.',
       'Do not recommend products, answer the customer, or choose a conversation state.',
     ].join('\n'),
     input: [
       `Current state: ${state}`,
       `Allowed intents: ${allowed.join(', ')}`,
       `Saved preferences: ${JSON.stringify(context.preferences ?? {})}`,
+      `Next missing preference: ${context.expectedField ?? 'none'}`,
       `Customer message: ${userText}`,
     ].join('\n'),
     text: {
@@ -119,10 +144,14 @@ async function parseWithOpenAI(state, userText, allowed, context) {
   };
 }
 
-export function parseGuidedInput(_state, userText) {
-  const text = String(userText || '').trim();
-  const lower = text.toLowerCase();
+export function parseGuidedInput(userText, expectedField = 'maximumBudget') {
+  const lower = String(userText || '').trim().toLowerCase();
   const parsed = emptyParsedInput();
+
+  if (lower === 'end chat') {
+    parsed.intent = 'end_chat';
+    return parsed;
+  }
 
   if (lower === 'talk to an agent') {
     parsed.intent = 'request_agent';
@@ -132,6 +161,8 @@ export function parseGuidedInput(_state, userText) {
   const changeField = {
     'change budget': 'maximumBudget',
     'change os': 'os',
+    'change screen size': 'minimumScreenSize',
+    'change battery life': 'minimumBatteryLife',
     'change preferences': 'all',
     'change all preferences': 'all',
   }[lower];
@@ -141,7 +172,7 @@ export function parseGuidedInput(_state, userText) {
     return parsed;
   }
 
-  const preferences = parseGuidedPreference(lower);
+  const preferences = parseGuidedPreference(lower, expectedField);
   if (preferences) {
     parsed.intent = 'provide_preferences';
     parsed.preferences = { ...parsed.preferences, ...preferences };
@@ -149,7 +180,22 @@ export function parseGuidedInput(_state, userText) {
   return parsed;
 }
 
-function parseGuidedPreference(text) {
+function parseGuidedPreference(text, expectedField) {
+  const noPreferencePhrases = [
+    'no preference',
+    "i don't care",
+    'i dont care',
+    'does not matter',
+    "doesn't matter",
+    'no minimum',
+    'whatever',
+  ];
+  if (noPreferencePhrases.includes(text)) {
+    if (expectedField === 'os') return { os: 'no_preference' };
+    if (expectedField === 'minimumScreenSize') return { minimumScreenSize: 0 };
+    if (expectedField === 'minimumBatteryLife') return { minimumBatteryLife: 0 };
+  }
+
   const choices = {
     computer: { deviceType: 'computer' },
     phone: { deviceType: 'phone' },
@@ -165,6 +211,7 @@ function parseGuidedPreference(text) {
     chromeos: { os: 'chromeos' },
     android: { os: 'android' },
     iphone: { os: 'ios' },
+    'no preference for os': { os: 'no_preference' },
     'no os preference': { os: 'no_preference' },
     performance: { priority: 'performance' },
     portability: { priority: 'portability' },
@@ -174,10 +221,28 @@ function parseGuidedPreference(text) {
   };
   if (choices[text]) return choices[text];
 
-  if (/^\$?\d[\d,]*$/.test(text)) {
-    return { maximumBudget: Number(text.replaceAll('$', '').replaceAll(',', '')) };
-  }
+  const numericFields = [
+    'maximumBudget',
+    'minimumScreenSize',
+    'minimumBatteryLife',
+  ];
+  const numericField = numericFields.includes(expectedField)
+    ? expectedField
+    : 'maximumBudget';
+  const numericValue = parseGuidedNumber(text, numericField);
+  if (numericValue != null) return { [numericField]: numericValue };
   return null;
+}
+
+function parseGuidedNumber(text, expectedField) {
+  const patterns = {
+    maximumBudget: /^\$?(\d[\d,]*(?:\.\d+)?)$/,
+    minimumScreenSize: /^(\d+(?:\.\d+)?)\s*(?:-?\s*(?:in|inch|inches)|["”])?$/,
+    minimumBatteryLife: /^(\d+(?:\.\d+)?)\s*(?:-?\s*(?:h|hr|hrs|hour|hours))?(?:\s+of\s+battery\s+life)?$/,
+  };
+  const pattern = patterns[expectedField] ?? patterns.maximumBudget;
+  const match = text.match(pattern);
+  return match ? Number(match[1].replaceAll(',', '')) : null;
 }
 
 function emptyParsedInput() {
@@ -189,6 +254,8 @@ function emptyParsedInput() {
       maximumBudget: null,
       os: null,
       excludedOS: [],
+      minimumScreenSize: null,
+      minimumBatteryLife: null,
       priority: null,
     },
     changeField: null,

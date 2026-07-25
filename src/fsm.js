@@ -2,9 +2,11 @@ import {
   acceptedPreferences,
   displayLabel,
   emptyPreferences,
+  filterProducts,
   formatPreferences,
   hasCompatibleOS,
   nextMissingPreference,
+  PREFERENCE_FIELDS,
   recommendProducts,
 } from './recommender.js';
 
@@ -13,17 +15,18 @@ export const STATES = {
   END: 'END',
 };
 
-export const ALLOWED_INTENTS = {
+const ALLOWED_INTENTS = {
   [STATES.COLLECTING]: [
     'provide_preferences',
     'change_preferences',
     'request_agent',
-    'off_topic',
+    'end_chat',
     'unknown',
   ],
 };
 
 const MAX_FAILURES = 3;
+const FAILURE_FIELDS = [...PREFERENCE_FIELDS, 'preferenceChange'];
 
 export const GREETING = [
   "Hi, I'm the eGain Product Guide. I can help you choose a computer or phone.",
@@ -34,11 +37,35 @@ export function allowedIntents(state) {
   return ALLOWED_INTENTS[state] ?? ['unknown'];
 }
 
-export function createSession() {
+export function createChatState(saved) {
+  // Validate browser-carried state so it cannot skip the FSM.
+  const source = saved && typeof saved === 'object' && !Array.isArray(saved)
+    ? saved
+    : {};
+  const preferences = {
+    ...emptyPreferences(),
+    ...acceptedPreferences(source.preferences),
+  };
+
+  if (!hasCompatibleOS(preferences)) {
+    preferences.os = null;
+    preferences.excludedOS = [];
+  }
+
+  const failureField = FAILURE_FIELDS.includes(source.failureField)
+    ? source.failureField
+    : null;
+
   return {
-    state: STATES.COLLECTING,
-    stateFailures: 0,
-    preferences: emptyPreferences(),
+    state: source.state === STATES.END ? STATES.END : STATES.COLLECTING,
+    failures: failureField
+      && Number.isInteger(source.failures)
+      && source.failures >= 0
+      && source.failures < MAX_FAILURES
+      ? source.failures
+      : 0,
+    failureField,
+    preferences,
   };
 }
 
@@ -50,195 +77,233 @@ export function isDone(state) {
   return state === STATES.END;
 }
 
-export function advance(session, parsedInput = {}) {
-  if (isDone(session.state)) {
-    return response(session, ['This conversation has ended.']);
+export function advance(chat, parsedInput = {}) {
+  if (isDone(chat.state)) {
+    return response(chat, ['This conversation has ended.']);
   }
 
-  const allowed = allowedIntents(session.state);
+  const allowed = allowedIntents(chat.state);
   const intent = allowed.includes(parsedInput.intent)
     ? parsedInput.intent
     : 'unknown';
 
   if (intent === 'request_agent') {
-    return handoff(session, 'I will connect you with a product specialist.');
+    return handoff(chat, 'I will connect you with a product specialist.');
   }
 
-  switch (session.state) {
-    case STATES.COLLECTING:
-      return collectPreferences(session, intent, parsedInput);
-    default:
-      return response(session, ['This conversation has ended.']);
+  if (intent === 'end_chat') {
+    setState(chat, STATES.END);
+    return response(chat, ['Thanks for using the product guide.']);
   }
+
+  return collectPreferences(chat, intent, parsedInput);
 }
 
-function collectPreferences(session, intent, parsedInput) {
+function collectPreferences(chat, intent, parsedInput) {
   if (intent === 'change_preferences') {
-    return changePreferences(session, parsedInput);
+    return changePreferences(chat, parsedInput);
   }
 
   if (intent !== 'provide_preferences') {
-    const missing = nextMissingPreference(session.preferences);
+    const missing = nextMissingPreference(chat.preferences);
     if (!missing) {
-      return fail(session, [
-        'That is the wrong kind of input after no results.',
-        'Please choose a preference to change or ask for an agent.',
-      ], noMatchReplies());
+      return invalidPreferenceChange(chat);
     }
-    return invalidPreference(session, missing);
+    return invalidPreference(chat, missing);
   }
 
-  const expectedField = nextMissingPreference(session.preferences);
+  const expectedField = nextMissingPreference(chat.preferences);
   const accepted = acceptedPreferences(parsedInput.preferences);
   normalizeOSUpdate(accepted);
   if (Object.keys(accepted).length === 0) {
     if (!expectedField) {
-      return fail(session, [
-        'That is the wrong kind of input after no results.',
-        'Please choose a preference to change or ask for an agent.',
-      ], noMatchReplies());
+      return invalidPreferenceChange(chat);
     }
-    return invalidPreference(session, expectedField);
+    return invalidPreference(chat, expectedField);
   }
 
-  session.preferences = { ...session.preferences, ...accepted };
+  chat.preferences = { ...chat.preferences, ...accepted };
 
-  if (!hasCompatibleOS(session.preferences)) {
-    session.preferences.os = null;
-    session.preferences.excludedOS = [];
-    return invalidOS(session);
+  if (!hasCompatibleOS(chat.preferences)) {
+    chat.preferences.os = null;
+    chat.preferences.excludedOS = [];
+    return invalidOS(chat);
   }
 
-  if (expectedField && session.preferences[expectedField] == null) {
-    return invalidPreference(session, expectedField);
+  if (expectedField && chat.preferences[expectedField] == null) {
+    return invalidPreference(chat, expectedField);
   }
 
-  session.stateFailures = 0;
-  const missing = nextMissingPreference(session.preferences);
+  resetFailures(chat);
+
+  if (filterProducts(chat.preferences).length === 0) {
+    return noMatchingProducts(chat);
+  }
+
+  const missing = nextMissingPreference(chat.preferences);
   if (missing) {
-    const question = questionFor(missing, session.preferences.deviceType);
-    return response(session, [question.message], {
+    const question = questionFor(missing, chat.preferences.deviceType);
+    return response(chat, [question.message], {
       quickReplies: question.replies,
     });
   }
 
-  return showRecommendations(session);
+  return showRecommendations(chat);
 }
 
-function changePreferences(session, parsedInput) {
+function changePreferences(chat, parsedInput) {
   const accepted = acceptedPreferences(parsedInput.preferences);
   normalizeOSUpdate(accepted);
   if (!parsedInput.changeField && Object.keys(accepted).length === 0) {
-    return fail(session, [
-      'That is not a valid preference change.',
-      'Please choose which preference to enter again.',
-    ], preferenceChangeReplies());
+    const missing = nextMissingPreference(chat.preferences);
+    if (missing) return invalidPreference(chat, missing);
+    return invalidPreferenceChange(chat);
   }
 
   if (parsedInput.changeField === 'all') {
-    session.preferences = emptyPreferences();
+    chat.preferences = emptyPreferences();
   } else if (parsedInput.changeField) {
-    session.preferences[parsedInput.changeField] = null;
+    if (
+      chat.preferences[parsedInput.changeField] == null
+      && accepted[parsedInput.changeField] == null
+    ) {
+      const missing = nextMissingPreference(chat.preferences);
+      return invalidPreference(chat, missing ?? parsedInput.changeField);
+    }
+    chat.preferences[parsedInput.changeField] = null;
     if (parsedInput.changeField === 'deviceType') {
-      session.preferences.os = null;
-      session.preferences.excludedOS = [];
+      chat.preferences.os = null;
+      chat.preferences.excludedOS = [];
     }
     if (parsedInput.changeField === 'os') {
-      session.preferences.excludedOS = [];
+      chat.preferences.excludedOS = [];
     }
   }
 
-  session.preferences = { ...session.preferences, ...accepted };
-  setState(session, STATES.COLLECTING);
+  chat.preferences = { ...chat.preferences, ...accepted };
+  setState(chat, STATES.COLLECTING);
+  resetFailures(chat);
 
-  if (!hasCompatibleOS(session.preferences)) {
-    session.preferences.os = null;
-    session.preferences.excludedOS = [];
-    return invalidOS(session);
+  if (!hasCompatibleOS(chat.preferences)) {
+    chat.preferences.os = null;
+    chat.preferences.excludedOS = [];
+    return invalidOS(chat);
   }
 
-  const missing = nextMissingPreference(session.preferences);
+  if (filterProducts(chat.preferences).length === 0) {
+    return noMatchingProducts(chat);
+  }
+
+  const missing = nextMissingPreference(chat.preferences);
   if (missing) {
-    const question = questionFor(missing, session.preferences.deviceType);
-    return response(session, [question.message], {
+    const question = questionFor(missing, chat.preferences.deviceType);
+    return response(chat, [question.message], {
       quickReplies: question.replies,
     });
   }
 
-  return showRecommendations(session);
+  return showRecommendations(chat);
 }
 
-function showRecommendations(session) {
-  const recommendations = recommendProducts(session.preferences);
+function showRecommendations(chat) {
+  const recommendations = recommendProducts(chat.preferences);
   if (recommendations.length === 0) {
-    setState(session, STATES.COLLECTING);
-    return response(session, [
-      'No products match your current preferences.',
-    ], {
-      quickReplies: noMatchReplies(),
-    });
+    return noMatchingProducts(chat);
   }
 
-  setState(session, STATES.END);
-  return response(session, [
+  return response(chat, [
     `I found ${recommendations.length} matching ${recommendations.length === 1 ? 'product' : 'products'}.`,
     'Here are all products that match your preferences.',
   ], {
     products: recommendations,
+    quickReplies: preferenceChangeReplies(),
   });
 }
 
-function fail(session, messages, quickReplies = []) {
-  session.stateFailures += 1;
-  if (session.stateFailures >= MAX_FAILURES) {
-    return handoff(
-      session,
-      `${messages[0]} This was the third invalid attempt in this step.`,
-    );
-  }
-  return response(session, messages, { quickReplies });
+function noMatchingProducts(chat) {
+  // Error 3: Return early instead of collecting preferences for zero matches.
+  setState(chat, STATES.COLLECTING);
+  resetFailures(chat);
+  return response(chat, [
+    'No products match your current preferences.',
+  ], {
+    quickReplies: noMatchReplies(),
+  });
 }
 
-function invalidPreference(session, field) {
-  const question = questionFor(field, session.preferences.deviceType);
-  return fail(session, [
+function fail(chat, field, messages, quickReplies = []) {
+  if (chat.failureField === field) {
+    chat.failures += 1;
+  } else {
+    chat.failureField = field;
+    chat.failures = 1;
+  }
+
+  if (chat.failures >= MAX_FAILURES) {
+    // Offer agent help after three failures for the same preference.
+    return handoff(
+      chat,
+      `${messages[0]} This was the third invalid attempt for this preference.`,
+    );
+  }
+  return response(chat, messages, { quickReplies });
+}
+
+function invalidPreference(chat, field) {
+  // Error 1: Repeat the current question after invalid or unrelated input.
+  const question = questionFor(field, chat.preferences.deviceType);
+  return fail(chat, field, [
     `That is the wrong kind of input. Please enter a valid ${fieldLabel(field)} again.`,
     question.message,
   ], question.replies);
 }
 
-function invalidOS(session) {
-  const deviceType = displayLabel(session.preferences.deviceType).toLowerCase();
-  const question = questionFor('os', session.preferences.deviceType);
-  return fail(session, [
+function invalidOS(chat) {
+  // Error 2: Explain the mismatch and show only compatible OS choices.
+  const deviceType = displayLabel(chat.preferences.deviceType).toLowerCase();
+  const question = questionFor('os', chat.preferences.deviceType);
+  return fail(chat, 'os', [
     `That OS is not valid for a ${deviceType}. Please enter a compatible OS again.`,
     question.message,
   ], question.replies);
 }
 
-function handoff(session, reason) {
-  setState(session, STATES.END);
-  return response(session, [
+function invalidPreferenceChange(chat) {
+  // Keep the customer in the preference flow so they can try again.
+  return fail(chat, 'preferenceChange', [
+    'That is not a valid preference change.',
+    'Please choose a preference to change, end the chat, or ask for an agent.',
+  ], preferenceChangeReplies());
+}
+
+function handoff(chat, reason) {
+  setState(chat, STATES.END);
+  return response(chat, [
     reason,
     'A live product specialist can continue from here.',
   ]);
 }
 
-function setState(session, state) {
-  if (session.state !== state) {
-    session.state = state;
-    session.stateFailures = 0;
+function setState(chat, state) {
+  if (chat.state !== state) {
+    chat.state = state;
+    resetFailures(chat);
   }
 }
 
-function response(session, messages, extra = {}) {
+function resetFailures(chat) {
+  chat.failures = 0;
+  chat.failureField = null;
+}
+
+function response(chat, messages, extra = {}) {
   return {
     messages,
     quickReplies: [],
     products: [],
-    preferenceSummary: formatPreferences(session.preferences),
+    preferenceSummary: formatPreferences(chat.preferences),
     ...extra,
-    done: isDone(session.state),
+    done: isDone(chat.state),
   };
 }
 
@@ -260,6 +325,14 @@ function questionFor(field, deviceType) {
       message: 'Which operating system do you prefer?',
       replies: osReplies(deviceType),
     },
+    minimumScreenSize: {
+      message: 'What is the minimum screen size you want in inches?',
+      replies: screenSizeReplies(deviceType),
+    },
+    minimumBatteryLife: {
+      message: 'What is the minimum battery life you want in hours?',
+      replies: replies(['No preference', '8', '12', '16', '24']),
+    },
     priority: {
       message: 'What matters most to you?',
       replies: replies(['Performance', 'Portability', 'Battery life', 'Price', 'Camera']),
@@ -279,11 +352,29 @@ function osReplies(deviceType) {
 }
 
 function noMatchReplies() {
-  return replies(['Change budget', 'Change OS', 'Change all preferences', 'Talk to an agent']);
+  return preferenceChangeReplies();
 }
 
 function preferenceChangeReplies() {
-  return replies(['Change budget', 'Change OS', 'Change all preferences']);
+  return replies([
+    'Change budget',
+    'Change OS',
+    'Change screen size',
+    'Change battery life',
+    'Change all preferences',
+    'Talk to an agent',
+    'End chat',
+  ]);
+}
+
+function screenSizeReplies(deviceType) {
+  if (deviceType === 'phone') {
+    return replies(['No preference', '5.5', '6', '6.5', '7']);
+  }
+  if (deviceType === 'computer') {
+    return replies(['No preference', '13', '14', '15', '16']);
+  }
+  return replies(['No preference', '6', '13', '14', '16']);
 }
 
 function replies(labels) {
@@ -296,6 +387,8 @@ function fieldLabel(field) {
     useCase: 'use case',
     maximumBudget: 'budget',
     os: 'OS choice',
+    minimumScreenSize: 'minimum screen size',
+    minimumBatteryLife: 'minimum battery life',
     priority: 'priority',
   };
   return labels[field] ?? displayLabel(field);

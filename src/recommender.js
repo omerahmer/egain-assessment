@@ -30,6 +30,8 @@ export const PREFERENCE_FIELDS = [
   'useCase',
   'maximumBudget',
   'os',
+  'minimumScreenSize',
+  'minimumBatteryLife',
   'priority',
 ];
 
@@ -40,6 +42,8 @@ export function emptyPreferences() {
     maximumBudget: null,
     os: null,
     excludedOS: [],
+    minimumScreenSize: null,
+    minimumBatteryLife: null,
     priority: null,
   };
 }
@@ -69,6 +73,20 @@ export function acceptedPreferences(input = {}) {
     accepted.maximumBudget = Math.round(budget);
   }
 
+  if (input.minimumScreenSize != null && input.minimumScreenSize !== '') {
+    const screenSize = Number(input.minimumScreenSize);
+    if (Number.isFinite(screenSize) && screenSize >= 0 && screenSize <= 50) {
+      accepted.minimumScreenSize = Math.round(screenSize * 10) / 10;
+    }
+  }
+
+  if (input.minimumBatteryLife != null && input.minimumBatteryLife !== '') {
+    const batteryLife = Number(input.minimumBatteryLife);
+    if (Number.isFinite(batteryLife) && batteryLife >= 0 && batteryLife <= 100) {
+      accepted.minimumBatteryLife = Math.round(batteryLife * 10) / 10;
+    }
+  }
+
   return accepted;
 }
 
@@ -84,21 +102,39 @@ export function hasCompatibleOS(preferences) {
 }
 
 export function recommendProducts(preferences) {
-  const matches = CATALOG
-    .filter((product) => product.deviceType === preferences.deviceType)
-    .filter((product) => (
-      preferences.os === 'no_preference' || product.os === preferences.os
-    ))
-    .filter((product) => !preferences.excludedOS?.includes(product.os))
-    .filter((product) => product.price <= preferences.maximumBudget)
+  return filterProducts(preferences)
     .map((product) => ({
       ...product,
       rankScore: rank(product, preferences),
       reasons: reasons(product, preferences),
     }))
     .sort((a, b) => b.rankScore - a.rankScore || a.price - b.price);
+}
 
-  return matches;
+export function filterProducts(preferences) {
+  return CATALOG
+    .filter((product) => (
+      preferences.deviceType == null
+      || product.deviceType === preferences.deviceType
+    ))
+    .filter((product) => (
+      preferences.os == null
+      || preferences.os === 'no_preference'
+      || product.os === preferences.os
+    ))
+    .filter((product) => !preferences.excludedOS?.includes(product.os))
+    .filter((product) => (
+      preferences.maximumBudget == null
+      || product.price <= preferences.maximumBudget
+    ))
+    .filter((product) => (
+      preferences.minimumScreenSize == null
+      || product.screenSize >= preferences.minimumScreenSize
+    ))
+    .filter((product) => (
+      preferences.minimumBatteryLife == null
+      || product.batteryLife >= preferences.minimumBatteryLife
+    ));
 }
 
 export function formatPreferences(preferences) {
@@ -114,6 +150,20 @@ export function formatPreferences(preferences) {
     );
   } else if (preferences.os) {
     summary.push(displayLabel(preferences.os));
+  }
+  if (preferences.minimumScreenSize != null) {
+    summary.push(
+      preferences.minimumScreenSize === 0
+        ? 'Any screen size'
+        : `${preferences.minimumScreenSize} in min`,
+    );
+  }
+  if (preferences.minimumBatteryLife != null) {
+    summary.push(
+      preferences.minimumBatteryLife === 0
+        ? 'Any battery life'
+        : `${preferences.minimumBatteryLife} hr min`,
+    );
   }
   if (preferences.priority) summary.push(displayLabel(preferences.priority));
   return summary;

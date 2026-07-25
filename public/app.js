@@ -2,12 +2,11 @@ const messagesEl = document.getElementById('messages');
 const composerEl = document.getElementById('composer');
 const inputEl = document.getElementById('input');
 const modeEl = document.getElementById('mode');
-const descriptionEl = document.getElementById('guide-description');
 const repliesEl = document.getElementById('quick-replies');
 const preferencesEl = document.getElementById('preference-summary');
 const restartEl = document.getElementById('restart');
 
-const sessionId = crypto.randomUUID();
+let chat = null;
 let done = false;
 let busy = false;
 
@@ -110,6 +109,7 @@ function renderProducts(products = []) {
       ['Chip', product.specs.chip],
       ['Memory', product.specs.memory],
       ['Storage', product.specs.storage],
+      ['Display', product.specs.display],
       ['Battery', product.specs.battery],
     ].forEach(([label, value]) => {
       const item = document.createElement('div');
@@ -121,7 +121,14 @@ function renderProducts(products = []) {
       specs.appendChild(item);
     });
 
-    card.append(top, reasons, specs);
+    const link = document.createElement('a');
+    link.className = 'product-link';
+    link.href = product.link;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Learn more';
+
+    card.append(top, reasons, specs, link);
 
     list.appendChild(card);
   });
@@ -144,14 +151,10 @@ function renderQuickReplies(replies = []) {
 function setMode(parser) {
   const openAI = parser === 'openai';
   modeEl.textContent = openAI ? 'OpenAI parser' : 'Guided mode';
-  modeEl.className = `mode ${openAI ? 'openai' : 'guided'}`;
-  document.body.classList.toggle('guided-mode', !openAI);
-  descriptionEl.textContent = openAI
-    ? 'Describe what you need and find matches from a 25-product catalog.'
-    : 'Use the guided choices to find matching products.';
+  modeEl.className = openAI ? 'mode openai' : 'mode';
   inputEl.placeholder = openAI
     ? 'Describe what you need'
-    : 'Use a choice or enter your budget';
+    : 'Use a choice or enter a number';
 }
 
 function setBusy(nextBusy) {
@@ -168,10 +171,11 @@ async function post(body) {
   const response = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, ...body }),
+    body: JSON.stringify({ chat, ...body }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Request failed');
+  chat = data.chat;
   return data;
 }
 
@@ -187,23 +191,24 @@ async function send(text) {
 
   try {
     const data = await post({ message });
-    hideTyping();
     addBotMessages(data.messages);
     renderProducts(data.products);
     renderPreferences(data.preferenceSummary);
     renderQuickReplies(data.quickReplies);
     setMode(data.parser);
     done = data.done;
+  } catch {
+    // Show a retry message if the browser cannot reach the server.
+    addMessage('I could not connect. Please try again.', 'bot');
+  } finally {
+    hideTyping();
     setBusy(false);
     if (!done) inputEl.focus();
-  } catch {
-    hideTyping();
-    addMessage('I could not connect. Please try again.', 'bot');
-    setBusy(false);
   }
 }
 
 async function startConversation() {
+  chat = null;
   done = false;
   messagesEl.replaceChildren();
   renderQuickReplies();
@@ -216,6 +221,7 @@ async function startConversation() {
     renderQuickReplies(data.quickReplies);
     setMode(data.parser);
   } catch {
+    // Explain how to recover if the first request fails.
     addMessage('I could not start the conversation. Please refresh the page.', 'bot');
   } finally {
     setBusy(false);

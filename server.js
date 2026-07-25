@@ -1,90 +1,60 @@
 import 'dotenv/config';
 import express from 'express';
-import { fileURLToPath } from 'url';
-import path from 'path';
 
-import { CATALOG } from './src/catalog.js';
 import {
   advance,
-  createSession,
+  createChatState,
   GREETING,
   initialQuickReplies,
-  isDone,
 } from './src/fsm.js';
 import { parseInput, usingOpenAI } from './src/input.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-const sessions = new Map();
 
-app.use(express.json({ limit: '10kb' }));
-app.use(express.static(path.join(__dirname, 'public')));
-
-app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    openAIConfigured: usingOpenAI(),
-    catalogSize: CATALOG.length,
-  });
-});
+app.use(express.json());
+app.use(express.static('public'));
 
 app.post('/api/chat', async (req, res) => {
   try {
-    const { sessionId, message, init } = req.body ?? {};
-    if (typeof sessionId !== 'string' || !sessionId.trim()) {
-      return res.status(400).json({ error: 'sessionId is required' });
-    }
+    const { chat: savedChat, message, init } = req.body ?? {};
 
-    if (init || !sessions.has(sessionId)) {
-      const session = createSession();
-      sessions.set(sessionId, session);
+    if (init) {
+      const chat = createChatState();
       return res.json({
         messages: GREETING,
-        state: session.state,
         quickReplies: initialQuickReplies(),
         preferenceSummary: [],
+        chat,
         done: false,
         parser: usingOpenAI() ? 'openai' : 'guided',
       });
     }
 
     if (typeof message !== 'string' || !message.trim()) {
+      // Reject empty requests because the chatbot has nothing to process.
       return res.status(400).json({ error: 'message is required' });
     }
 
-    const session = sessions.get(sessionId);
+    const chat = createChatState(savedChat);
     const parsedInput = await parseInput(
-      session.state,
+      chat.state,
       message.slice(0, 1000),
-      {
-        preferences: session.preferences,
-        safetyIdentifier: sessionId,
-      },
+      { preferences: chat.preferences },
     );
-    const result = advance(session, parsedInput);
+    const result = advance(chat, parsedInput);
 
     res.json({
       ...result,
-      state: session.state,
-      intent: parsedInput.intent,
+      chat,
       parser: parsedInput.source,
-      done: isDone(session.state),
     });
-  } catch (error) {
-    console.error(error);
+  } catch {
+    // Return one safe message if an unexpected server error occurs.
     res.status(500).json({ error: 'Something went wrong on the server.' });
   }
 });
 
 const PORT = process.env.PORT || 3000;
-const server = app.listen(PORT);
-
-server.on('listening', () => {
+app.listen(PORT, () => {
   console.log(`eGain Product Guide: http://localhost:${PORT}`);
-  console.log(usingOpenAI() ? 'OpenAI parser enabled.' : 'Guided mode enabled.');
-});
-
-server.on('error', (error) => {
-  console.error(`Could not start the server: ${error.message}`);
-  process.exitCode = 1;
 });
