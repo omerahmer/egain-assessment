@@ -52,20 +52,27 @@ live store.
 
 ### Start of chat
 
-> TODO: Add a screenshot of the first chatbot message and the first choices.
+The chatbot introduces itself and provides the first guided choices.
+
+![Start of the product advisor chatbot](docs/screenshots/beginning.png)
 
 ### Product results
 
-> TODO: Add a screenshot that shows matching product cards.
+The chatbot shows every product that matches the customer's preferences.
 
-### Successful chat
+![Matching Android product recommendations](docs/screenshots/results.png)
 
-> TODO: Add a short example that shows matching products and preference changes.
+### Changing a preference
 
-### Invalid input (OS that doesn't exist)
+The customer can change a preference and receive updated recommendations.
 
-> TODO: Add a short example that shows an invalid input and the retry message.
->
+![Changing the OS preference after receiving recommendations](docs/screenshots/change_pref.png)
+
+### Invalid OS input
+
+The chatbot explains that the OS is invalid and asks for the same input again.
+
+![Invalid OS input and retry message](docs/screenshots/invalid_input.png)
 
 ## Flowchart
 ```mermaid
